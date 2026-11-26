@@ -5,25 +5,37 @@ from collections.abc import Sequence
 
 from .models import BBox, GroupedLine, RegionKind, SegmentedRegions, SourceSpan
 
-_SEPARATOR_RE = re.compile(r"^[\s\-=_~*＊ー－＝・\.]{3,}$")
+_SEPARATOR_RE = re.compile(r"^[\s\-=_~*＊ー－＝・\.─━]{3,}$")
 
 _FOOTER_START_RE = re.compile(
-    r"(?:お買上)?小計|(?:ご|お買上)?合計|請求額|お支払(?:額|金額)|"
-    r"外税|内税|消費税|お預(?:り|かり)|お釣(?:り)?|釣銭|"
-    r"(?:8|８|10|１０)[%％]\s*対象|対象計|軽減税率対象"
+    r"^\s*(?:[（(【\[]\s*)?(?:"
+    r"(?:お買上)?小計|"
+    r"(?:ご|お買上|税込|総)?合\s*計|"
+    r"請求額|お支払(?:額|金額)|"
+    r"外税|内税|うち消費税|消費税|"
+    r"お預(?:り|かり)|お釣(?:り)?|おつり|釣銭|"
+    r"(?:8|８|10|１０)[%％]\s*対象|対象計|軽減税率対象)"
 )
 
 _HEADER_HINT_RE = re.compile(
     r"(?:20\d{2}[/年\-\.]\d{1,2}[/月\-\.]\d{1,2})|"
+    r"(?:登録番号|T\d{13})|"
     r"(?:領収書|レシート|お買い上げ票|TEL|電話|レジ|担当|No\.|№|"
     r"マート|ストア|スーパー|コンビニ|商店|百貨店|薬局|ドラッグ|ベーカリー|カフェ|様|いらっしゃいませ|毎度ありがとう)"
 )
 
+_TIME_END_RE = re.compile(r"\d{1,2}:\d{2}\s*$")
+
 # Quick check for whether a line appears to carry a price token at its right end
 _LINE_HAS_PRICE_RE = re.compile(
-    r"(?:^|[\s\u3000])(?:[\-－−▲△]\s*)?(?:[¥￥]\s*)?[0-9０-９]{1,3}(?:[,，][0-9０-９]{3})*(?:\s*円)?(?:\s*(?:[※＊*軽外内]|[（(\[【](?:軽|外|内|8%|10%|８％|１０％)[）)\]】]))*\s*$"
-    r"|(?:[\-－−▲△]\s*)?[¥￥]\s*[0-9０-９,，]+(?:\s*円)?(?:\s*[※＊*軽外内])*\s*$"
-    r"|(?:[\-－−▲△]\s*)?[0-9０-９,，]+\s*円(?:\s*[※＊*軽外内])*\s*$"
+    r"(?:^|[\s\u3000])"
+    r"(?:[\-－−▲△]\s*(?:[¥￥\\]\s*)?|[¥￥\\]\s*(?:[\-－−▲△]\s*)?)?"
+    r"(?:[0-9０-９]{1,3}(?:[,，][0-9０-９]{3})+|[0-9０-９]{1,7})"
+    r"(?:[\-－−])?"
+    r"(?:\s*円)?"
+    r"(?:\s*(?:[※＊*軽外内]|[（(\[【](?:軽|外|内|8%|10%|８％|１０％)[）)\]】]))*\s*$"
+    r"|(?:[\-－−▲△]\s*)?[¥￥\\]\s*(?:[\-－−▲△]\s*)?[0-9０-９,，]+(?:\s*円)?(?:\s*(?:[※＊*軽外内]|[（(\[【](?:軽|外|内|8%|10%|８％|１０％)[）)\]】]))*\s*$"
+    r"|(?:[\-－−▲△]\s*)?[0-9０-９,，]+\s*円(?:\s*(?:[※＊*軽外内]|[（(\[【](?:軽|外|内|8%|10%|８％|１０％)[）)\]】]))*\s*$"
 )
 
 
@@ -37,8 +49,8 @@ def _line_has_price(text: str) -> bool:
     stripped = text.strip()
     if not stripped or is_separator_line(stripped):
         return False
-    # Exclude pure dates/times like "2026/01/15 12:30"
-    if re.search(r"\d{1,2}:\d{2}\s*$", stripped):
+    # Exclude pure dates/times and header metadata (e.g. "レジ 001", "登録番号 ...")
+    if _TIME_END_RE.search(stripped) or _HEADER_HINT_RE.search(stripped):
         return False
     return _LINE_HAS_PRICE_RE.search(stripped) is not None
 

@@ -10,18 +10,24 @@ _JAN_CODE_RE = re.compile(
 )
 
 # Leading department / PLU code, e.g. "[012] ", "001 ", "0123: ", "部門01 "
+# Avoid stripping product-name numbers like "16 茶" (require 0-padded 2-digit or 3-5 digits for bare numeric prefix).
 _DEPT_CODE_RE = re.compile(
-    r"^(?:\s*(?:部門\s*[0-9０-９]{1,4}|[（(\[【][0-9０-９]{2,5}[）)\]】]|D[0-9０-９]{2,4}|[0-9０-９]{2,5})(?:[\s:：/\-]+))+"
+    r"^(?:\s*(?:部門\s*[0-9０-９]{1,4}|[（(\[【][0-9０-９]{2,5}[）)\]】]|D[0-9０-９]{2,4}|0[0-9０-９]|[0-9０-９]{3,5})(?:[\s:：/\-]+))+"
+)
+
+_ALCOHOL_HINT_RE = re.compile(
+    r"チューハイ|サワー|ビール|ハイボール|ストロング|カクテル|ワイン|日本酒|焼酎|ウイスキー|発泡酒|酒"
 )
 
 # Reduced tax markers (8%)
 _REDUCED_TAX_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"[（(\[【]\s*(?:軽|軽減|8%|８％|内8%|外8%)\s*[）)\]】]"),
     re.compile(r"(?:^|\s)[※＊*軽](?=\s|$)"),
-    re.compile(r"(?:(?<=^)|(?<=\s))(?:内|外)?(?:8%|８％)(?=\s|$)"),
+    re.compile(r"(?:(?<=^)|(?<=\s))(?:内|外)(?:8%|８％)(?=\s|$)"),
     re.compile(r"[※＊*]+(?=\s|$)"),
     re.compile(r"^[※＊*]+"),
 )
+_BARE_8_PCT_RE = re.compile(r"(?:(?<=^)|(?<=\s))(?:8%|８％)(?=\s|$)")
 
 # Standard tax markers (10%) or generic external/internal tax markers
 _STANDARD_TAX_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -121,6 +127,11 @@ def clean_item_name(raw_name: str) -> CleanNameResult:
     # 3. Detect & remove reduced tax markers (8%)
     for pattern in _REDUCED_TAX_PATTERNS:
         text, matched = _apply_pattern_removal(text, pattern, "remove_tax_marker", edits)
+        if matched:
+            is_reduced_tax = True
+            tax_rate = 8
+    if not _ALCOHOL_HINT_RE.search(text):
+        text, matched = _apply_pattern_removal(text, _BARE_8_PCT_RE, "remove_tax_marker", edits)
         if matched:
             is_reduced_tax = True
             tax_rate = 8

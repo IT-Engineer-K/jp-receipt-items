@@ -332,6 +332,70 @@ class TestReceiptItems(unittest.TestCase):
         self.assertEqual(len(regions.footer), 1)
         self.assertEqual(regions.footer[0].text, "合計 ¥150")
 
+    def test_p0_redos_long_whitespace_completes_quickly(self) -> None:
+        import time
+
+        evil = "商品A" + (" " * 2000) + "ABC"
+        t0 = time.perf_counter()
+        res = parse_receipt_items([*_row(10, evil), *_row(32, "合計", "¥0")])
+        elapsed = time.perf_counter() - t0
+        self.assertLess(elapsed, 0.5)
+        self.assertIsNotNone(res)
+
+    def test_p1_real_world_japanese_receipt_edge_cases(self) -> None:
+        spans = [
+            *_row(10, "サンプルストア"),
+            *_row(32, "レジ 001"),
+            *_row(54, "登録番号 " + "T" + "0" * 13),
+            *_row(76, "────────────────"),
+            *_row(98, "ICE COFFEE (外税)", "¥300"),
+            *_row(120, "高級和牛", "1200"),
+            *_row(142, "16 茶 ×2", "\\300[軽]"),
+            *_row(164, "チューハイ 8%", "¥150"),
+            *_row(186, "値引", "¥-50"),
+            *_row(208, "割引", "50-"),
+            *_row(230, "────────────────"),
+            *_row(252, "小計", "¥1,850"),
+            *_row(274, "小計値引", "-100"),
+            *_row(296, "外税対象", "¥500"),
+            *_row(318, "税込合計", "¥1,750"),
+            *_row(340, "(内消費税8% ¥28)"),
+            *_row(362, "(消費税等 ¥150)"),
+            *_row(384, "ポイント利用", "¥100"),
+            *_row(406, "おつり", "¥0"),
+        ]
+        res = parse_receipt_items(spans)
+        names = [i.name for i in res.items]
+        self.assertEqual(names, ["ICE COFFEE", "高級和牛", "16 茶", "チューハイ 8%"])
+        self.assertEqual(res.items[0].amount, 300)
+        self.assertEqual(res.items[1].amount, 1200)
+        self.assertEqual(res.items[2].quantity, 2)
+        self.assertTrue(res.items[2].is_reduced_tax)
+        self.assertEqual(res.totals.printed_subtotal, 1850)
+        self.assertEqual(res.totals.printed_total, 1750)
+        self.assertEqual(res.totals.tax.external_tax, 0)
+        self.assertEqual(res.totals.tax.tax_8_amount, 28)
+        self.assertEqual(len(res.receipt_discounts), 1)
+        self.assertEqual(res.receipt_discounts[0].amount, -100)
+        self.assertEqual(res.verification.status, "ok")
+        self.assertEqual(res.verification.diff, 0)
+
+    def test_p1_inline_tax_target_and_spaced_total(self) -> None:
+        spans = [
+            *_row(10, "サンプルマート"),
+            *_row(32, "--------"),
+            *_row(54, "お茶", "¥500"),
+            *_row(76, "--------"),
+            *_row(98, "8%対象 ¥500 消費税 ¥40"),
+            *_row(120, "合 計", "¥540"),
+        ]
+        res = parse_receipt_items(spans)
+        self.assertEqual(res.totals.tax.tax_8_target, 500)
+        self.assertEqual(res.totals.tax.tax_8_amount, 40)
+        self.assertEqual(res.totals.tax.external_tax, 40)
+        self.assertEqual(res.totals.printed_total, 540)
+        self.assertEqual(res.verification.status, "ok")
+
 
 if __name__ == "__main__":
     unittest.main()

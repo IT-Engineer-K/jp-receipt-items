@@ -23,25 +23,49 @@ _FW_TRANS = str.maketrans(
     "0123456789,--+¥%@××()[]",
 )
 
-# Trailing price pattern on a normalized string.
-# Captures: sign, currency, digits, yen_unit, trailing_tax_markers
+_TAX_MARKER_SEQ = (
+    r"(?:\s*(?:[※＊*軽外内]|\((?:軽|外|内|8%|10%)\)|\[(?:軽|外|内|8%|10%)\]|【(?:軽|外|内|8%|10%)】|8%|10%))*"
+)
+
+# Trailing price pattern on a normalized string (ReDoS-safe: no adjacent optional \s* quantifiers).
 _TRAILING_PRICE_RE = re.compile(
-    r"(?:(?P<sep>^|[\s\u3000]))"
-    r"(?P<sign>[-▲△])?\s*"
-    r"(?P<currency>¥)?\s*"
+    r"(?P<sep>^|[\s\u3000])"
+    r"(?:(?P<sign_pre>[-▲△])\s*(?:(?P<curr_after>[¥\\])\s*)?"
+    r"|(?P<curr_pre>[¥\\])\s*(?:(?P<sign_after>[-▲△])\s*)?)?"
     r"(?P<digits>\d{1,3}(?:,\d{3})+|\d{1,7})"
+    r"(?P<sign_post>-)?"
     r"(?P<yen>円)?"
-    r"(?P<tax>(?:\s*(?:[※＊*軽外内]|\((?:軽|外|内|8%|10%)\)|【(?:軽|外|内|8%|10%)】|8%|10%))*)"
+    r"(?P<tax>" + _TAX_MARKER_SEQ + r")"
     r"\s*$"
 )
 
-# Tightly attached currency price at end without preceding space (e.g. "お茶¥150")
+# Tightly attached currency price at end without preceding space (e.g. "お茶¥150", "お茶\150")
 _ATTACHED_CURRENCY_PRICE_RE = re.compile(
-    r"(?P<sign>[-▲△])?\s*"
-    r"(?:(?P<currency>¥)\s*(?P<digits1>\d{1,3}(?:,\d{3})+|\d{1,7})(?P<yen1>円)?|"
-    r"(?P<digits2>\d{1,3}(?:,\d{3})+|\d{1,7})(?P<yen2>円))"
-    r"(?P<tax>(?:\s*(?:[※＊*軽外内]|\((?:軽|外|内|8%|10%)\)|【(?:軽|外|内|8%|10%)】|8%|10%))*)"
-    r"\s*$"
+    r"(?:(?P<sign_pre>[-▲△])\s*(?P<curr_after>[¥\\])\s*"
+    r"|(?P<curr_pre>[¥\\])\s*(?:(?P<sign_after>[-▲△])\s*)?)"
+    r"(?P<digits1>\d{1,3}(?:,\d{3})+|\d{1,7})(?P<sign_post1>-)?(?P<yen1>円)?"
+    r"(?P<tax1>" + _TAX_MARKER_SEQ + r")\s*$"
+    r"|(?:(?P<sign_yen>[-▲△])\s*)?"
+    r"(?P<digits2>\d{1,3}(?:,\d{3})+|\d{1,7})(?P<yen2>円)"
+    r"(?P<tax2>" + _TAX_MARKER_SEQ + r")\s*$"
+)
+
+_FIRST_YEN_EXPLICIT_RE = re.compile(
+    r"(?:(?P<sign_pre>[-▲△])\s*(?P<curr_after>[¥\\])\s*"
+    r"|(?P<curr_pre>[¥\\])\s*(?:(?P<sign_after>[-▲△])\s*)?)"
+    r"(?P<digits1>\d{1,3}(?:,\d{3})+|\d{1,7})(?P<sign_post1>-)?"
+    r"|(?:(?P<sign_yen>[-▲△])\s*)?(?P<digits2>\d{1,3}(?:,\d{3})+|\d{1,7})\s*円"
+)
+_FIRST_BARE_AMOUNT_RE = re.compile(
+    r"(?:(?P<sign>[-▲△])\s*)?(?P<digits>\d{1,3}(?:,\d{3})+|\d{1,7})(?P<sign_post>-)?"
+)
+_PERCENT_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?\s*%")
+_INLINE_QTY_SUFFIX_RE = re.compile(
+    r"(?:\s*[×xX]\s*(?P<qty1>\d{1,3})(?:\s*(?:点|個|本|袋|箱|枚))?|\s+(?P<qty2>\d{1,3})\s*(?:点|個)(?!入))\s*$"
+)
+_PAREN_TAX_RE = re.compile(r"\(([^)]*(?:内税|外税|消費税)[^)]*)\)")
+_INLINE_TAX_IN_TARGET_RE = re.compile(
+    r"(?P<kind>内消費税|うち消費税|内税|外税|消費税)\s*(?:[¥\\]\s*)?(?P<amt>\d{1,3}(?:,\d{3})+|\d{1,7})\s*円?"
 )
 
 # Unit price × quantity patterns (operating on normalized text)
@@ -65,29 +89,30 @@ _STANDALONE_QTY_RE = re.compile(
     r"^\s*(?:(?:数量\s*(?P<qty1>\d{1,3}))|(?:(?P<qty2>\d{1,3})\s*(?:点|個|本|袋|箱|枚)))\s*$"
 )
 
-# Discount / coupon keywords
+# Discount / coupon keywords (word-bounded OFF so "COFFEE" never matches)
 _DISCOUNT_KEYWORD_RE = re.compile(
-    r"値引|割引|[%％]引|OFF|クーポン|COUPON|ポイント利用|ポイント値引|セット割|まとめ割|会員割|見切り|タイムセール",
+    r"値引|割引|[%％]引|(?<![A-Za-z])OFF(?![A-Za-z])|クーポン|COUPON|ポイント値引|セット割|まとめ割|会員割|見切り|タイムセール",
     re.IGNORECASE,
 )
 
 _RECEIPT_DISCOUNT_KEYWORD_RE = re.compile(
     r"クーポン|COUPON|小計値引|小計割引|合計値引|合計割引|会計値引|会計割引|"
-    r"全体割引|全体値引|レシート割引|会員割引|ポイント利用|ポイント値引|お買上値引|まとめ割",
+    r"全体割引|全体値引|レシート割引|会員割引|ポイント値引|お買上値引|まとめ割",
     re.IGNORECASE,
 )
 
-_PERCENT_RE = re.compile(r"(\d{1,2})\s*%\s*(?:引|OFF)", re.IGNORECASE)
+_PERCENT_RE = re.compile(r"(\d{1,2})\s*%\s*(?:引|(?<![A-Za-z])OFF(?![A-Za-z]))", re.IGNORECASE)
 
 # Footer classification regexes
 _SUBTOTAL_RE = re.compile(r"(?:お買上)?小計")
-_GRAND_TOTAL_RE = re.compile(r"(?:^|[\s\u3000])(?:ご|お買上)?合計|請求額|お支払(?:額|金額)")
+_GRAND_TOTAL_RE = re.compile(r"(?:^|[\s\u3000])(?:ご|お買上|税込|総)?合\s*計|請求額|お支払(?:額|金額)")
 _NOT_GRAND_TOTAL_RE = re.compile(r"小計|対象計|点数|買上点|値引|割引|税計|外税計|内税計")
 _INTERNAL_TAX_RE = re.compile(r"内税|内消費税|うち消費税|内\s*(?:8|10)%")
 _EXTERNAL_TAX_RE = re.compile(r"外税|消費税")
 _TAX_TARGET_RE = re.compile(r"(8|10)%\s*対象|軽減税率対象")
+_TAX_TARGET_GENERIC_RE = re.compile(r"(?:外税|内税|非課税)対象")
 _PAYMENT_META_RE = re.compile(
-    r"お預(?:り|かり)|お釣(?:り)?|釣銭|現金|クレジット|電子マネー|QR|バーコード決済|買上点数|点数|ポイント"
+    r"お預(?:り|かり)|お釣(?:り)?|おつり|釣銭|現金|クレジット|電子マネー|QR|バーコード決済|買上点数|点数|ポイント利用|ポイント支払|ポイント"
 )
 
 
@@ -120,7 +145,7 @@ def _extract_trailing_price(
 
     match = _TRAILING_PRICE_RE.search(normed)
     if match is not None:
-        sign = match.group("sign") or ""
+        sign = match.group("sign_pre") or match.group("sign_after") or match.group("sign_post") or ""
         digits = match.group("digits")
         tax_str = match.group("tax") or ""
         val = _parse_int(digits)
@@ -134,9 +159,15 @@ def _extract_trailing_price(
 
     match2 = _ATTACHED_CURRENCY_PRICE_RE.search(normed)
     if match2 is not None:
-        sign = match2.group("sign") or ""
+        sign = (
+            match2.group("sign_pre")
+            or match2.group("sign_after")
+            or match2.group("sign_post1")
+            or match2.group("sign_yen")
+            or ""
+        )
         digits = match2.group("digits1") or match2.group("digits2")
-        tax_str = match2.group("tax") or ""
+        tax_str = match2.group("tax1") or match2.group("tax2") or ""
         val = _parse_int(digits)
         if sign in ("-", "▲", "△"):
             val = -val
@@ -177,16 +208,36 @@ def _extract_unit_qty(
 
 
 def _extract_first_yen_amount(text: str) -> int | None:
-    """Extract the primary monetary amount from a footer line."""
-    trailing = _extract_trailing_price(text)
+    """Extract the primary monetary amount from a footer line without capturing tax rates like 8%."""
+    normed = _norm(text)
+    # 1. Prefer explicit currency-marked amount (¥123, \123, 123円)
+    m_exp = _FIRST_YEN_EXPLICIT_RE.search(normed)
+    if m_exp is not None:
+        digits = m_exp.group("digits1") or m_exp.group("digits2")
+        sign = (
+            m_exp.group("sign_pre")
+            or m_exp.group("sign_after")
+            or m_exp.group("sign_post1")
+            or m_exp.group("sign_yen")
+            or ""
+        )
+        val = _parse_int(digits)
+        if sign in ("-", "▲", "△"):
+            val = -val
+        return val
+
+    # 2. Try trailing price on text stripped of percentage tokens
+    stripped_pct = _PERCENT_TOKEN_RE.sub(" ", normed)
+    trailing = _extract_trailing_price(stripped_pct)
     if trailing is not None:
         return trailing[0]
-    normed = _norm(text)
-    m = re.search(r"([-▲△])?\s*¥?\s*(\d{1,3}(?:,\d{3})+|\d{1,7})\s*円?", normed)
+
+    # 3. Fallback: first bare number after stripping percentage tokens
+    m = _FIRST_BARE_AMOUNT_RE.search(stripped_pct)
     if m is None:
         return None
-    val = _parse_int(m.group(2))
-    if m.group(1) in ("-", "▲", "△"):
+    val = _parse_int(m.group("digits"))
+    if (m.group("sign") or m.group("sign_post")) in ("-", "▲", "△"):
         val = -val
     return val
 
@@ -351,6 +402,14 @@ def _parse_items_region(
                 unclaimed.append(line)
                 continue
 
+            # Preserve inline quantity marker (e.g. "お茶 ×2", "おにぎり 2個") before cleaner strips it
+            if quantity == 1:
+                m_qty = _INLINE_QTY_SUFFIX_RE.search(_norm(raw_name))
+                if m_qty is not None:
+                    q_str = m_qty.group("qty1") or m_qty.group("qty2")
+                    if q_str:
+                        quantity = int(q_str)
+
             items.append(
                 _build_line_item(
                     raw_name=raw_name,
@@ -397,11 +456,16 @@ def _parse_footer_region(
             continue
         normed = _norm(text)
 
-        # Receipt-level discount in footer (e.g. between 小計 and 合計)
+        # Receipt-level discount in footer (including 小計値引 / 合計値引; must run BEFORE subtotal/total)
         price_info = _extract_trailing_price(text)
         if price_info is not None:
             amt, prefix, _, _ = price_info
-            if (amt < 0 or _DISCOUNT_KEYWORD_RE.search(normed)) and not _GRAND_TOTAL_RE.search(normed) and not _SUBTOTAL_RE.search(normed):
+            is_explicit_disc = _DISCOUNT_KEYWORD_RE.search(normed) is not None
+            is_point_payment = "ポイント利用" in normed and printed_total is not None
+            if not is_point_payment and (
+                is_explicit_disc
+                or (amt < 0 and not _GRAND_TOTAL_RE.search(normed) and not _SUBTOTAL_RE.search(normed))
+            ):
                 footer_discounts.append(
                     _make_discount(
                         label=prefix or text,
@@ -427,20 +491,22 @@ def _parse_footer_region(
                 printed_total = amt
             continue
 
-        # Tax target lines (e.g. "8%対象 500" or "8%対象 500 (内税 37)")
+        # Generic tax target line like "外税対象 ¥500" (not a tax amount itself)
+        if _TAX_TARGET_GENERIC_RE.search(normed) and not _TAX_TARGET_RE.search(normed):
+            continue
+
+        # Tax target lines (e.g. "8%対象 500", "8%対象 500 (内税 37)", "8%対象 ¥500 消費税 ¥40")
         target_match = _TAX_TARGET_RE.search(normed)
         if target_match is not None:
             is_8 = target_match.group(1) == "8" or "軽減" in normed
             # Check for embedded tax in parens like "(内税 37)" or "(外税 40)"
-            paren_tax = re.search(
-                r"\(([^)]*(?:内税|外税|消費税)[^)]*)\)", normed
-            )
+            paren_tax = _PAREN_TAX_RE.search(normed)
             cleaned_for_target = normed
             if paren_tax is not None:
                 inner = paren_tax.group(1)
                 inner_amt = _extract_first_yen_amount(inner)
                 if inner_amt is not None:
-                    if _INTERNAL_TAX_RE.search(inner):
+                    if _INTERNAL_TAX_RE.search(inner) or printed_total is not None:
                         int_tax_parts.append(inner_amt)
                     else:
                         ext_tax_parts.append(inner_amt)
@@ -451,6 +517,21 @@ def _parse_footer_region(
                 cleaned_for_target = (
                     normed[: paren_tax.start()] + normed[paren_tax.end() :]
                 )
+            else:
+                # Check for inline tax on the same line, e.g. "8%対象 ¥500 消費税 ¥40"
+                inline_tax = _INLINE_TAX_IN_TARGET_RE.search(normed)
+                if inline_tax is not None:
+                    inline_amt = _parse_int(inline_tax.group("amt"))
+                    kind_tok = inline_tax.group("kind")
+                    if _INTERNAL_TAX_RE.search(kind_tok) or (printed_total is not None and "外税" not in kind_tok):
+                        int_tax_parts.append(inline_amt)
+                    else:
+                        ext_tax_parts.append(inline_amt)
+                    if is_8:
+                        tax_8_amount = inline_amt
+                    else:
+                        tax_10_amount = inline_amt
+                    cleaned_for_target = normed[: inline_tax.start()]
             # Extract target amount after "対象"
             after_target = cleaned_for_target.split("対象", 1)[-1]
             target_amt = _extract_first_yen_amount(after_target)
@@ -461,8 +542,14 @@ def _parse_footer_region(
                     tax_10_target = target_amt
             continue
 
-        # Internal tax line
-        if _INTERNAL_TAX_RE.search(normed):
+        # Internal tax line (also treat post-total parenthesized "(消費税等 ¥28)" as internal tax)
+        is_post_total_paren_tax = (
+            printed_total is not None
+            and normed.startswith("(")
+            and "消費税" in normed
+            and "外税" not in normed
+        )
+        if _INTERNAL_TAX_RE.search(normed) or is_post_total_paren_tax:
             amt = _extract_first_yen_amount(text)
             if amt is not None:
                 if "8%" in normed:
