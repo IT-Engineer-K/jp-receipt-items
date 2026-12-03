@@ -85,6 +85,7 @@ class CleanNameResult:
     anomalies: tuple[str, ...] = ()
     tax_rate: TaxRate | None = None
     is_reduced_tax: bool = False
+    quantity: int | None = None
 
 
 @dataclass(frozen=True)

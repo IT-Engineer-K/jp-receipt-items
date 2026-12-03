@@ -6,6 +6,7 @@ from .models import (
     Discount,
     GroupedLine,
     LineItem,
+    TaxInfo,
     TotalsInfo,
     VerificationDiagnostic,
     VerificationResult,
@@ -13,11 +14,101 @@ from .models import (
 )
 
 
+def _check_unit_prices(items: Sequence[LineItem]) -> list[VerificationDiagnostic]:
+    diagnostics: list[VerificationDiagnostic] = []
+    for item in items:
+        if item.unit_price is None:
+            continue
+        expected_amt = item.unit_price * item.quantity
+        if expected_amt != item.amount:
+            diagnostics.append(
+                VerificationDiagnostic(
+                    code="unit_price_mismatch",
+                    message=(
+                        f"Item {item.name!r} unit_price ({item.unit_price}) * quantity ({item.quantity}) "
+                        f"= {expected_amt} does not match amount ({item.amount})."
+                    ),
+                    expected=expected_amt,
+                    actual=item.amount,
+                )
+            )
+    return diagnostics
+
+
+def _check_tax_consistency(tax: TaxInfo) -> list[VerificationDiagnostic]:
+    diagnostics: list[VerificationDiagnostic] = []
+
+    if tax.mode == "external" and tax.tax_8_amount is not None and tax.tax_10_amount is not None:
+        parts_sum = tax.tax_8_amount + tax.tax_10_amount
+        if parts_sum != tax.external_tax:
+            diagnostics.append(
+                VerificationDiagnostic(
+                    code="tax_sum_mismatch",
+                    message=(
+                        f"Sum of 8% ({tax.tax_8_amount}) and 10% ({tax.tax_10_amount}) external tax "
+                        f"({parts_sum}) does not match external_tax ({tax.external_tax})."
+                    ),
+                    expected=tax.external_tax,
+                    actual=parts_sum,
+                )
+            )
+
+    if tax.mode == "internal" and tax.tax_8_amount is not None and tax.tax_10_amount is not None:
+        parts_sum = tax.tax_8_amount + tax.tax_10_amount
+        if parts_sum != tax.internal_tax:
+            diagnostics.append(
+                VerificationDiagnostic(
+                    code="tax_sum_mismatch",
+                    message=(
+                        f"Sum of 8% ({tax.tax_8_amount}) and 10% ({tax.tax_10_amount}) internal tax "
+                        f"({parts_sum}) does not match internal_tax ({tax.internal_tax})."
+                    ),
+                    expected=tax.internal_tax,
+                    actual=parts_sum,
+                )
+            )
+
+    for rate, target, tax_amt in (
+        (8, tax.tax_8_target, tax.tax_8_amount),
+        (10, tax.tax_10_target, tax.tax_10_amount),
+    ):
+        if target is None or tax_amt is None or target < 0 or tax_amt < 0:
+            continue
+        expected_ext = round(target * rate / 100)
+        expected_int = round(target * rate / (100 + rate))
+        if tax.mode == "external":
+            mismatch = abs(tax_amt - expected_ext) > 1
+            expected = expected_ext
+        elif tax.mode == "internal":
+            mismatch = abs(tax_amt - expected_int) > 1
+            expected = expected_int
+        else:
+            mismatch = min(abs(tax_amt - expected_ext), abs(tax_amt - expected_int)) > 1
+            expected = expected_ext if abs(tax_amt - expected_ext) <= abs(tax_amt - expected_int) else expected_int
+
+        if mismatch:
+            diagnostics.append(
+                VerificationDiagnostic(
+                    code="tax_calculation_mismatch",
+                    message=(
+                        f"{rate}% tax amount ({tax_amt}) is inconsistent with target ({target}) "
+                        f"under mode={tax.mode!r} (expected ~{expected})."
+                    ),
+                    expected=expected,
+                    actual=tax_amt,
+                )
+            )
+
+    return diagnostics
+
+
 def verify_receipt(
     items: Sequence[LineItem],
     receipt_discounts: Sequence[Discount],
     totals: TotalsInfo,
     unclaimed_lines: Sequence[GroupedLine] = (),
+    *,
+    strict_checks: bool = False,
 ) -> VerificationResult:
     """Strictly verify sum(items) + receipt_discounts + external_tax against printed totals.
 
@@ -44,6 +135,12 @@ def verify_receipt(
             )
         )
 
+    consistency_diagnostics = [
+        *_check_unit_prices(items),
+        *_check_tax_consistency(totals.tax),
+    ]
+    diagnostics.extend(consistency_diagnostics)
+
     # Check printed subtotal if present (may represent items before or after receipt discounts)
     subtotal_mismatch = False
     if printed_subtotal is not None:
@@ -61,6 +158,8 @@ def verify_receipt(
                 )
             )
 
+    has_strict_issue = strict_checks and bool(consistency_diagnostics)
+
     # Case 1: Printed total is present
     if printed_total is not None:
         diff = computed_total - printed_total
@@ -77,7 +176,7 @@ def verify_receipt(
                 )
             )
             status: VerificationStatus = "mismatch"
-        elif unclaimed_tuple or subtotal_mismatch:
+        elif unclaimed_tuple or subtotal_mismatch or has_strict_issue:
             status = "ambiguous"
         else:
             status = "ok"
@@ -97,13 +196,18 @@ def verify_receipt(
 
     # Case 2: No printed total, only printed subtotal
     if printed_subtotal is not None:
-        diff = computed_subtotal - printed_subtotal
+        if not subtotal_mismatch:
+            matched_actual = printed_subtotal
+            diff = 0
+        else:
+            matched_actual = computed_subtotal
+            diff = computed_subtotal - printed_subtotal
         diagnostics.append(
             VerificationDiagnostic(
                 code="missing_printed_total",
                 message="Printed grand total was not found; compared against printed subtotal only.",
                 expected=printed_subtotal,
-                actual=computed_subtotal,
+                actual=matched_actual,
             )
         )
         status = "mismatch" if subtotal_mismatch else "ambiguous"

@@ -11,3 +11,5 @@ build/
 venv/
 .coverage
 htmlcov/
+.env
+.env.*

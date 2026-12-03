@@ -5,37 +5,68 @@ from collections.abc import Sequence
 
 from .models import BBox, GroupedLine, RegionKind, SegmentedRegions, SourceSpan
 
-_SEPARATOR_RE = re.compile(r"^[\s\-=_~*＊ー－＝・\.─━]{3,}$")
+_SEG_FW_TRANS = str.maketrans(
+    "０１２３４５６７８９，－−＋￥％（）［］＊：",
+    "0123456789,--+¥%()[]*:",
+)
 
-_FOOTER_START_RE = re.compile(
-    r"^\s*(?:[（(【\[]\s*)?(?:"
-    r"(?:お買上)?小計|"
-    r"(?:ご|お買上|税込|総)?合\s*計|"
-    r"請求額|お支払(?:額|金額)|"
-    r"外税|内税|うち消費税|消費税|"
-    r"お預(?:り|かり)|お釣(?:り)?|おつり|釣銭|"
-    r"(?:8|８|10|１０)[%％]\s*対象|対象計|軽減税率対象)"
+_SEPARATOR_RE = re.compile(r"^[\s\-=_~*＊ー－＝・\.─━―—–═┄┅┈┉╌╍＿￣·]{3,}$")
+
+_STRONG_FOOTER_START_RE = re.compile(
+    r"^\s*(?:[\[【(]\s*)?(?:"
+    r"(?:お買上げ?)?小\s*計|"
+    r"(?:ご|お買上げ?|税込|総)?合\s*計|"
+    r"(?:値引|値引き|割引)(?:計|合計|小計|総額)|"
+    r"請求額|お支払(?:額|金額)|お会計(?!値引|割引)|"
+    r"お預(?:り|かり)|おあずかり|お釣(?:り)?|おつり|釣銭|"
+    r"(?:8|10)%\s*対象|対象計|軽減(?:税率)?対象(?!商品|は|を|が))"
+)
+
+_TAX_FOOTER_START_RE = re.compile(
+    r"^\s*(?P<open>[\[(【])?\s*(?:外税|内税|うち消費税|消費税)(?P<rest>.*)$"
+)
+_TAX_FOOTER_REST_OK_RE = re.compile(
+    r"^(?:等)?(?:\s*(?:8|10)%)?(?:\s*\((?:8|10)%\))?(?:\s*[:：])?"
+    r"(?:\s*[-▲△]?\s*(?:[¥\\]\s*)?[-▲△]?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,7}))?"
+    r"(?:\s*円)?\s*[\])】]?\s*$"
 )
 
 _HEADER_HINT_RE = re.compile(
     r"(?:20\d{2}[/年\-\.]\d{1,2}[/月\-\.]\d{1,2})|"
     r"(?:登録番号|T\d{13})|"
-    r"(?:領収書|レシート|お買い上げ票|TEL|電話|レジ|担当|No\.|№|"
+    r"(?:領収書|レシート|お買い上げ票|TEL|電話|レジ(?![袋])|担当|No\.|№|"
     r"マート|ストア|スーパー|コンビニ|商店|百貨店|薬局|ドラッグ|ベーカリー|カフェ|様|いらっしゃいませ|毎度ありがとう)"
 )
+_STRICT_HEADER_META_RE = re.compile(
+    r"^(?:登録番号|T\d{13}|TEL|電話|レジ(?![袋])|担当|No\.|№|領収書|レシート|お買い上げ票)"
+)
+_EXPLICIT_CURRENCY_PRICE_RE = re.compile(r"(?:[¥\\]\s*[-▲△]?\s*\d|\d\s*円)")
 
 _TIME_END_RE = re.compile(r"\d{1,2}:\d{2}\s*$")
 
-# Quick check for whether a line appears to carry a price token at its right end
+_SEG_TAX_MARKER_SEQ = (
+    r"(?:\s*(?:[※＊*軽外内込抜非]"
+    r"|\((?:軽|軽減|※|＊|\*|外|内|外税|内税|込|抜|非|非課税|8%|10%|内8%|外8%|内10%|外10%)\)"
+    r"|\[(?:軽|軽減|※|＊|\*|外|内|外税|内税|込|抜|非|非課税|8%|10%|内8%|外8%|内10%|外10%)\]"
+    r"|【(?:軽|軽減|※|＊|\*|外|内|外税|内税|込|抜|非|非課税|8%|10%|内8%|外8%|内10%|外10%)】"
+    r"|8%|10%))*"
+)
+
+# Quick check for whether a normalized line appears to carry a price token at its right end
 _LINE_HAS_PRICE_RE = re.compile(
     r"(?:^|[\s\u3000])"
-    r"(?:[\-－−▲△]\s*(?:[¥￥\\]\s*)?|[¥￥\\]\s*(?:[\-－−▲△]\s*)?)?"
-    r"(?:[0-9０-９]{1,3}(?:[,，][0-9０-９]{3})+|[0-9０-９]{1,7})"
-    r"(?:[\-－−])?"
-    r"(?:\s*円)?"
-    r"(?:\s*(?:[※＊*軽外内]|[（(\[【](?:軽|外|内|8%|10%|８％|１０％)[）)\]】]))*\s*$"
-    r"|(?:[\-－−▲△]\s*)?[¥￥\\]\s*(?:[\-－−▲△]\s*)?[0-9０-９,，]+(?:\s*円)?(?:\s*(?:[※＊*軽外内]|[（(\[【](?:軽|外|内|8%|10%|８％|１０％)[）)\]】]))*\s*$"
-    r"|(?:[\-－−▲△]\s*)?[0-9０-９,，]+\s*円(?:\s*(?:[※＊*軽外内]|[（(\[【](?:軽|外|内|8%|10%|８％|１０％)[）)\]】]))*\s*$"
+    r"(?:[※＊*]\s*)?"
+    r"(?:[-▲△]\s*(?:[¥\\]\s*)?|[¥\\]\s*(?:[-▲△]\s*)?)?"
+    r"(?:\d{1,3}(?:,\d{3})+|\d{1,7})"
+    r"-?(?:\s*円)?"
+    + _SEG_TAX_MARKER_SEQ
+    + r"\s*$"
+    r"|(?:[-▲△]\s*)?[¥\\]\s*(?:[-▲△]\s*)?(?:\d{1,3}(?:,\d{3})+|\d{1,7})-?(?:\s*円)?"
+    + _SEG_TAX_MARKER_SEQ
+    + r"\s*$"
+    r"|(?:[-▲△]\s*)?(?:\d{1,3}(?:,\d{3})+|\d{1,7})\s*円"
+    + _SEG_TAX_MARKER_SEQ
+    + r"\s*$"
 )
 
 
@@ -45,14 +76,30 @@ def is_separator_line(text: str) -> bool:
     return bool(stripped) and _SEPARATOR_RE.match(stripped) is not None
 
 
+def _is_footer_start(text: str, *, has_prior_price: bool) -> bool:
+    normed = text.translate(_SEG_FW_TRANS)
+    if _STRONG_FOOTER_START_RE.search(normed):
+        return True
+    if not has_prior_price:
+        return False
+    m_tax = _TAX_FOOTER_START_RE.match(normed)
+    if m_tax is None:
+        return False
+    return _TAX_FOOTER_REST_OK_RE.match(m_tax.group("rest")) is not None
+
+
 def _line_has_price(text: str) -> bool:
     stripped = text.strip()
     if not stripped or is_separator_line(stripped):
         return False
+    normed = stripped.translate(_SEG_FW_TRANS)
     # Exclude pure dates/times and header metadata (e.g. "レジ 001", "登録番号 ...")
-    if _TIME_END_RE.search(stripped) or _HEADER_HINT_RE.search(stripped):
+    if _TIME_END_RE.search(normed):
         return False
-    return _LINE_HAS_PRICE_RE.search(stripped) is not None
+    if _HEADER_HINT_RE.search(normed):
+        if _STRICT_HEADER_META_RE.search(normed) or not _EXPLICIT_CURRENCY_PRICE_RE.search(normed):
+            return False
+    return _LINE_HAS_PRICE_RE.search(normed) is not None
 
 
 def _vertical_overlap_ratio(a_y0: float, a_y1: float, b_y0: float, b_y1: float) -> float:
@@ -153,10 +200,13 @@ def segment_regions(
 
     # 1. Locate footer start: first line matching footer keywords
     footer_start = len(lines)
+    has_prior_price = False
     for idx, line in enumerate(lines):
-        if _FOOTER_START_RE.search(line.text):
+        if _is_footer_start(line.text, has_prior_price=has_prior_price):
             footer_start = idx
             break
+        if _line_has_price(line.text):
+            has_prior_price = True
 
     # Include an immediately preceding separator line in the footer
     if footer_start > 0 and footer_start < len(lines) and is_separator_line(lines[footer_start - 1].text):
@@ -183,8 +233,8 @@ def segment_regions(
     else:
         header_end = 0
         for idx in range(first_price_idx):
-            text = pre_footer[idx].text
-            if _HEADER_HINT_RE.search(text):
+            normed = pre_footer[idx].text.translate(_SEG_FW_TRANS)
+            if _HEADER_HINT_RE.search(normed):
                 header_end = idx + 1
                 continue
             # If the very next line has a price, this non-header line may be a 2-line wrapped item name

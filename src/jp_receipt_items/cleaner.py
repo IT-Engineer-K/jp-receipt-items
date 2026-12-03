@@ -4,6 +4,17 @@ import re
 
 from .models import CleanNameResult, Edit, TaxRate
 
+_CLEANER_FW_TRANS = str.maketrans(
+    "０１２３４５６７８９"
+    "ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺ"
+    "ａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ"
+    "％［］＊＋－−✕\u3000",
+    "0123456789"
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    "abcdefghijklmnopqrstuvwxyz"
+    "%[]*+--× ",
+)
+
 # 13-digit or 8-digit JAN / EAN barcode (optionally prefixed with "JAN" label)
 _JAN_CODE_RE = re.compile(
     r"(?:(?:JAN|ＪＡＮ)\s*[:：]?\s*)?(?<![0-9０-９])(?:[0-9０-９]{13}|[0-9０-９]{8})(?![0-9０-９])"
@@ -16,12 +27,12 @@ _DEPT_CODE_RE = re.compile(
 )
 
 _ALCOHOL_HINT_RE = re.compile(
-    r"チューハイ|サワー|ビール|ハイボール|ストロング|カクテル|ワイン|日本酒|焼酎|ウイスキー|発泡酒|酒"
+    r"チューハイ|酎ハイ|サワー|ビール|ハイボール|ストロング|カクテル|ワイン|日本酒|焼酎|ウイスキー|発泡酒|アルコール|酒"
 )
 
 # Reduced tax markers (8%)
 _REDUCED_TAX_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"[（(\[【]\s*(?:軽|軽減|8%|８％|内8%|外8%)\s*[）)\]】]"),
+    re.compile(r"[（(\[【]\s*(?:軽|軽減|※|＊|\*|8%|８％|内8%|外8%)\s*[）)\]】]"),
     re.compile(r"(?:^|\s)[※＊*軽](?=\s|$)"),
     re.compile(r"(?:(?<=^)|(?<=\s))(?:内|外)(?:8%|８％)(?=\s|$)"),
     re.compile(r"[※＊*]+(?=\s|$)"),
@@ -36,14 +47,19 @@ _STANDARD_TAX_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 _GENERIC_TAX_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"[（(\[【]\s*(?:外|内|外税|内税|非課税)\s*[）)\]】]"),
+    re.compile(r"[（(\[【]\s*(?:外|内|外税|内税|込|抜|非|非課税)\s*[）)\]】]"),
     re.compile(r"(?:^|\s)(?:外税|内税)(?=\s|$)"),
 )
 
 # Inline quantity markers at the end or separated by whitespace (e.g. " ×2", " x2", " 2点", " 2個")
-# Does NOT match product specs like "500ml", "6P", or "12個入".
+# Does NOT match product specs like "500ml", "6P", "12個入", or "75g×3個".
 _QTY_MARKER_RE = re.compile(
-    r"(?:\s*[×xX✕]\s*[0-9０-９]+(?:\s*(?:点|個|本|袋|箱|枚))?|\s+[0-9０-９]+\s*(?:点|個)(?!入))(?=\s*$)"
+    r"(?:\s*[×xX✕]\s*(?P<qty1>[0-9０-９]{1,3})(?:\s*(?:点|個|本|袋|箱|枚))?"
+    r"|\s+(?P<qty2>[0-9０-９]{1,3})\s*(?:点|個)(?!入))(?=\s*$)"
+)
+_UNIT_BEFORE_MULT_RE = re.compile(
+    r"[0-9](?:\.[0-9]+)?(?:g|kg|mg|ml|l|cc|mm|cm)$",
+    re.IGNORECASE,
 )
 
 _MULTI_SPACE_RE = re.compile(r"[\s\u3000]{2,}")
@@ -110,13 +126,29 @@ def _has_unclosed_paren(text: str) -> bool:
 def clean_item_name(raw_name: str) -> CleanNameResult:
     """Clean a raw receipt item name while recording an Edit audit trail and anomaly flags.
 
-    Removes JAN codes (8/13 digits), leading department/PLU codes, tax rate markers,
-    and trailing quantity suffixes. Never silently discards edits.
+    Normalizes full-width ASCII/symbols, removes JAN codes (8/13 digits),
+    leading department/PLU codes, tax rate markers, and trailing quantity suffixes.
+    Never silently discards edits.
     """
     edits: list[Edit] = []
     text = raw_name
     tax_rate: TaxRate | None = None
     is_reduced_tax = False
+    extracted_qty: int | None = None
+
+    # 0. Normalize full-width digits, letters, and common symbols (preserving Japanese brackets)
+    fw_normed = text.translate(_CLEANER_FW_TRANS)
+    if fw_normed != text:
+        edits.append(
+            Edit(
+                start=0,
+                end=len(text),
+                original=text,
+                replacement=fw_normed,
+                reason="normalize_fullwidth",
+            )
+        )
+        text = fw_normed
 
     # 1. Remove JAN / EAN barcodes
     text, _ = _apply_pattern_removal(text, _JAN_CODE_RE, "remove_jan_code", edits)
@@ -142,12 +174,34 @@ def clean_item_name(raw_name: str) -> CleanNameResult:
         if matched and not is_reduced_tax:
             tax_rate = 10
 
-    # 5. Remove generic tax markers (外/内/外税/内税)
+    # 5. Remove generic tax markers (外/内/外税/内税/込/抜/非)
     for pattern in _GENERIC_TAX_PATTERNS:
         text, _ = _apply_pattern_removal(text, pattern, "remove_tax_marker", edits)
 
-    # 6. Remove trailing inline quantity markers
-    text, _ = _apply_pattern_removal(text, _QTY_MARKER_RE, "remove_qty_marker", edits)
+    # 6. Remove trailing inline quantity markers (excluding attached package specs like "75g×3個")
+    qty_match = _QTY_MARKER_RE.search(text)
+    if qty_match is not None:
+        q_start, q_end = qty_match.span()
+        matched_qty_token = qty_match.group(0)
+        is_attached_spec = (
+            bool(matched_qty_token)
+            and not matched_qty_token[0].isspace()
+            and _UNIT_BEFORE_MULT_RE.search(text[:q_start]) is not None
+        )
+        if not is_attached_spec:
+            qty_str = qty_match.group("qty1") or qty_match.group("qty2")
+            if qty_str:
+                extracted_qty = int(qty_str)
+            edits.append(
+                Edit(
+                    start=q_start,
+                    end=q_end,
+                    original=qty_match.group(0),
+                    replacement="",
+                    reason="remove_qty_marker",
+                )
+            )
+            text = text[:q_start] + text[q_end:]
 
     # 7. Normalize internal repeated whitespace and strip edges
     collapsed = _MULTI_SPACE_RE.sub(" ", text)
@@ -192,4 +246,5 @@ def clean_item_name(raw_name: str) -> CleanNameResult:
         anomalies=tuple(anomalies),
         tax_rate=tax_rate,
         is_reduced_tax=is_reduced_tax,
+        quantity=extracted_qty,
     )
