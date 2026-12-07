@@ -63,6 +63,38 @@ class TestDiscountInlineTaxAndSubtotal(unittest.TestCase):
         self.assertEqual(res.verification.status, "ok")
         self.assertEqual(res.verification.diff, 0)
 
+    def test_fullwidth_bracket_management_code_discount_regression(self) -> None:
+        cleaned, edits = strip_leading_management_code("［１２］\u3000値引")
+        self.assertEqual(cleaned, "値引")
+        self.assertTrue(any(e.reason == "remove_dept_code" for e in edits))
+
+        spans = [
+            *_row(10, "サンプルマート"),
+            *_row(32, "--------"),
+            *_row(54, "商品A", "¥300"),
+            *_row(76, "［１２］\u3000値引", "50"),
+            *_row(98, "［１２］\u3000クーポン", "-100"),
+            *_row(120, "--------"),
+            *_row(142, "合計", "¥150"),
+        ]
+        res = parse_receipt_items(spans)
+        self.assertEqual([i.name for i in res.items], ["商品A"])
+        self.assertEqual(len(res.items[0].discounts), 1)
+        self.assertEqual(res.items[0].discounts[0].label, "値引")
+        self.assertEqual(res.items[0].discounts[0].amount, -50)
+        self.assertEqual(res.items[0].discounts[0].raw_text, "［１２］\u3000値引 50")
+        self.assertTrue(
+            any(e.reason == "remove_dept_code" for e in res.items[0].discounts[0].edits)
+        )
+
+        self.assertEqual(len(res.receipt_discounts), 1)
+        self.assertEqual(res.receipt_discounts[0].label, "クーポン")
+        self.assertEqual(res.receipt_discounts[0].amount, -100)
+        self.assertEqual(res.receipt_discounts[0].raw_text, "［１２］\u3000クーポン -100")
+
+        self.assertEqual(res.verification.status, "ok")
+        self.assertEqual(res.verification.diff, 0)
+
     def test_discount_additional_code_prefixes_and_two_digit_guard(self) -> None:
         spans = [
             *_row(10, "サンプルマート"),
