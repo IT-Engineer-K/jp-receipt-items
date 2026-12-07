@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .cleaner import clean_item_name
+from .cleaner import clean_item_name, strip_leading_management_code
 from .models import (
     BBox,
     CleanNameResult,
@@ -13,6 +13,7 @@ from .models import (
     RegionKind,
     SegmentedRegions,
     SourceSpan,
+    SubtotalMatchKind,
     TaxInfo,
     TaxMode,
     TaxRate,
@@ -37,6 +38,7 @@ __all__ = [
     "RegionKind",
     "SegmentedRegions",
     "SourceSpan",
+    "SubtotalMatchKind",
     "TaxInfo",
     "TaxMode",
     "TaxRate",
@@ -48,5 +50,6 @@ __all__ = [
     "group_spans_into_lines",
     "parse_receipt_items",
     "segment_regions",
+    "strip_leading_management_code",
     "verify_receipt",
 ]

@@ -6,12 +6,12 @@ from collections.abc import Sequence
 from ._footer import _parse_footer_region
 from ._patterns import (
     _DISCOUNT_SUMMARY_RE,
-    _PURE_DISCOUNT_LABEL_RE,
     _RECEIPT_DISCOUNT_KEYWORD_RE,
     _extract_trailing_price,
     _make_discount,
     _norm,
     _parse_int,
+    _resolve_discount_prefix,
 )
 from .cleaner import clean_item_name
 from .models import (
@@ -86,11 +86,11 @@ def _build_line_item(
     price_is_reduced: bool = False,
 ) -> LineItem:
     cleaned = clean_item_name(raw_name)
-    resolved_qty = cleaned.quantity if (quantity == 1 and cleaned.quantity is not None) else quantity
-    is_reduced = cleaned.is_reduced_tax or price_is_reduced
-    tax_rate: TaxRate | None = (
-        8 if is_reduced else (cleaned.tax_rate or price_tax_rate)
+    resolved_qty = (
+        cleaned.quantity if (quantity == 1 and cleaned.quantity is not None) else quantity
     )
+    is_reduced = cleaned.is_reduced_tax or price_is_reduced
+    tax_rate: TaxRate | None = 8 if is_reduced else (cleaned.tax_rate or price_tax_rate)
     return LineItem(
         name=cleaned.cleaned_name,
         raw_name=raw_name,
@@ -155,19 +155,19 @@ def _parse_items_region(
 
         if price_info is not None:
             amount, prefix, price_tax_rate, price_is_reduced = price_info
-            is_discount = amount < 0 or _PURE_DISCOUNT_LABEL_RE.match(_norm(prefix)) is not None
+            is_discount, clean_prefix, prefix_edits = _resolve_discount_prefix(prefix, amount)
             if is_discount:
                 flush_pending_as_unclaimed()
                 is_receipt_scope = (
-                    _RECEIPT_DISCOUNT_KEYWORD_RE.search(_norm(text)) is not None
-                    or not items
+                    _RECEIPT_DISCOUNT_KEYWORD_RE.search(_norm(text)) is not None or not items
                 )
                 disc = _make_discount(
-                    label=prefix or text,
+                    label=clean_prefix or prefix or text,
                     amount=amount,
                     scope="receipt" if is_receipt_scope else "item",
                     raw_text=text,
                     spans=line.spans,
+                    edits=prefix_edits,
                 )
                 if disc.scope == "receipt":
                     receipt_discounts.append(disc)
@@ -181,7 +181,7 @@ def _parse_items_region(
                         unit_price=prev.unit_price,
                         tax_rate=prev.tax_rate,
                         is_reduced_tax=prev.is_reduced_tax,
-                        discounts=prev.discounts + (disc,),
+                        discounts=(*prev.discounts, disc),
                         edits=prev.edits,
                         anomalies=prev.anomalies,
                         source_spans=prev.source_spans,
@@ -200,9 +200,7 @@ def _parse_items_region(
 
             # Merge any pending 2-line wrapped name fragments
             combined_parts: list[str] = [p.text.strip() for p in pending_name_lines]
-            combined_spans: list[SourceSpan] = [
-                sp for p in pending_name_lines for sp in p.spans
-            ]
+            combined_spans: list[SourceSpan] = [sp for p in pending_name_lines for sp in p.spans]
             if prefix:
                 combined_parts.append(prefix)
             combined_spans.extend(line.spans)

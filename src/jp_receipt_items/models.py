@@ -8,6 +8,7 @@ RegionKind = Literal["header", "items", "footer"]
 TaxRate = Literal[8, 10]
 TaxMode = Literal["external", "internal", "mixed", "unknown"]
 DiscountScope = Literal["item", "receipt"]
+SubtotalMatchKind = Literal["pre_discount", "post_discount", "exact_both", "mismatch", "none"]
 VerificationStatus = Literal["ok", "mismatch", "ambiguous"]
 
 
@@ -98,6 +99,7 @@ class Discount:
     raw_text: str
     source_spans: tuple[SourceSpan, ...] = ()
     percent: int | None = None
+    edits: tuple[Edit, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -142,6 +144,7 @@ class TotalsInfo:
     printed_subtotal: int | None = None
     printed_total: int | None = None
     tax: TaxInfo = field(default_factory=TaxInfo)
+    pre_discount_subtotal: int | None = None
 
 
 @dataclass(frozen=True)
@@ -168,6 +171,7 @@ class VerificationResult:
     diff: int | None
     unclaimed_lines: tuple[GroupedLine, ...] = ()
     diagnostics: tuple[VerificationDiagnostic, ...] = ()
+    subtotal_match_kind: SubtotalMatchKind = "none"
 
 
 @dataclass(frozen=True)

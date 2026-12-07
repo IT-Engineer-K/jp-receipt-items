@@ -266,9 +266,7 @@ class TestReceiptItems(unittest.TestCase):
         self.assertEqual(res.verification.computed_total, 280)
         self.assertEqual(res.verification.printed_total, 400)
         self.assertEqual(res.verification.diff, -120)
-        self.assertTrue(
-            any(d.code == "total_mismatch" for d in res.verification.diagnostics)
-        )
+        self.assertTrue(any(d.code == "total_mismatch" for d in res.verification.diagnostics))
 
     def test_ambiguous_missing_total_and_unclaimed_lines(self) -> None:
         # Case 1: Missing printed total
@@ -299,9 +297,7 @@ class TestReceiptItems(unittest.TestCase):
         self.assertEqual(res2.verification.diff, 0)
         self.assertEqual(len(res2.unclaimed_lines), 1)
         self.assertEqual(res2.unclaimed_lines[0].text, "謎のメモ行")
-        self.assertTrue(
-            any(d.code == "unclaimed_lines" for d in res2.verification.diagnostics)
-        )
+        self.assertTrue(any(d.code == "unclaimed_lines" for d in res2.verification.diagnostics))
 
     def test_cleaner_anomalies_unclosed_paren_empty_and_garbled(self) -> None:
         res_paren = clean_item_name("特選弁当（大盛")

@@ -226,7 +226,9 @@ class TestP1P2Hardening(unittest.TestCase):
     def test_p2_verify_subtotal_diff_unit_price_tax_and_separators(self) -> None:
         # 1. printed_total is None and printed_subtotal == computed_items_sum (pre-discount subtotal)
         items = (LineItem(name="商品A", raw_name="商品A", amount=500),)
-        discounts = (Discount(label="クーポン", amount=-100, scope="receipt", raw_text="クーポン -100"),)
+        discounts = (
+            Discount(label="クーポン", amount=-100, scope="receipt", raw_text="クーポン -100"),
+        )
         vr = verify_receipt(
             items=items,
             receipt_discounts=discounts,
@@ -247,7 +249,9 @@ class TestP1P2Hardening(unittest.TestCase):
         ]
         res_u = parse_receipt_items(bad_unit_spans)
         self.assertEqual(res_u.unclaimed_lines, ())
-        self.assertTrue(any(d.code == "unit_price_mismatch" for d in res_u.verification.diagnostics))
+        self.assertTrue(
+            any(d.code == "unit_price_mismatch" for d in res_u.verification.diagnostics)
+        )
         self.assertEqual(res_u.verification.status, "ok")
 
         res_u_strict = parse_receipt_items(bad_unit_spans, strict_checks=True)

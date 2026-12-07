@@ -6,6 +6,7 @@ from .models import (
     Discount,
     GroupedLine,
     LineItem,
+    SubtotalMatchKind,
     TaxInfo,
     TotalsInfo,
     VerificationDiagnostic,
@@ -84,7 +85,11 @@ def _check_tax_consistency(tax: TaxInfo) -> list[VerificationDiagnostic]:
             expected = expected_int
         else:
             mismatch = min(abs(tax_amt - expected_ext), abs(tax_amt - expected_int)) > 1
-            expected = expected_ext if abs(tax_amt - expected_ext) <= abs(tax_amt - expected_int) else expected_int
+            expected = (
+                expected_ext
+                if abs(tax_amt - expected_ext) <= abs(tax_amt - expected_int)
+                else expected_int
+            )
 
         if mismatch:
             diagnostics.append(
@@ -122,6 +127,7 @@ def verify_receipt(
     computed_total = computed_subtotal + computed_external_tax
 
     printed_subtotal = totals.printed_subtotal
+    pre_discount_subtotal = totals.pre_discount_subtotal
     printed_total = totals.printed_total
     unclaimed_tuple = tuple(unclaimed_lines)
 
@@ -141,11 +147,51 @@ def verify_receipt(
     ]
     diagnostics.extend(consistency_diagnostics)
 
-    # Check printed subtotal if present (may represent items before or after receipt discounts)
+    # Check printed subtotal / pre-discount subtotal against computed sums
     subtotal_mismatch = False
-    if printed_subtotal is not None:
-        if printed_subtotal not in (computed_items_sum, computed_subtotal):
+    subtotal_match_kind: SubtotalMatchKind = "none"
+    if (
+        pre_discount_subtotal is not None
+        and printed_subtotal is not None
+        and pre_discount_subtotal != printed_subtotal
+    ):
+        pre_ok = pre_discount_subtotal == computed_items_sum
+        post_ok = printed_subtotal == computed_subtotal
+        if pre_ok and post_ok:
+            subtotal_match_kind = "exact_both"
+        else:
             subtotal_mismatch = True
+            subtotal_match_kind = "mismatch"
+            diagnostics.append(
+                VerificationDiagnostic(
+                    code="subtotal_mismatch",
+                    message=(
+                        f"Computed subtotal ({computed_subtotal}, items={computed_items_sum}) "
+                        f"does not match printed subtotals "
+                        f"(pre_discount={pre_discount_subtotal}, printed={printed_subtotal})."
+                    ),
+                    expected=printed_subtotal if not post_ok else pre_discount_subtotal,
+                    actual=computed_subtotal if not post_ok else computed_items_sum,
+                )
+            )
+    elif printed_subtotal is not None:
+        if pre_discount_subtotal is not None and pre_discount_subtotal != computed_items_sum:
+            subtotal_mismatch = True
+            subtotal_match_kind = "mismatch"
+            diagnostics.append(
+                VerificationDiagnostic(
+                    code="subtotal_mismatch",
+                    message=(
+                        f"Computed pre-discount subtotal ({computed_items_sum}) "
+                        f"does not match printed pre-discount subtotal ({pre_discount_subtotal})."
+                    ),
+                    expected=pre_discount_subtotal,
+                    actual=computed_items_sum,
+                )
+            )
+        elif printed_subtotal not in (computed_items_sum, computed_subtotal):
+            subtotal_mismatch = True
+            subtotal_match_kind = "mismatch"
             diagnostics.append(
                 VerificationDiagnostic(
                     code="subtotal_mismatch",
@@ -155,6 +201,32 @@ def verify_receipt(
                     ),
                     expected=printed_subtotal,
                     actual=computed_subtotal,
+                )
+            )
+        else:
+            matches_pre = printed_subtotal == computed_items_sum
+            matches_post = printed_subtotal == computed_subtotal
+            if matches_pre and matches_post:
+                subtotal_match_kind = "exact_both"
+            elif matches_pre:
+                subtotal_match_kind = "pre_discount"
+            else:
+                subtotal_match_kind = "post_discount"
+    elif pre_discount_subtotal is not None:
+        if pre_discount_subtotal == computed_items_sum:
+            subtotal_match_kind = "pre_discount"
+        else:
+            subtotal_mismatch = True
+            subtotal_match_kind = "mismatch"
+            diagnostics.append(
+                VerificationDiagnostic(
+                    code="subtotal_mismatch",
+                    message=(
+                        f"Computed pre-discount subtotal ({computed_items_sum}) "
+                        f"does not match printed pre-discount subtotal ({pre_discount_subtotal})."
+                    ),
+                    expected=pre_discount_subtotal,
+                    actual=computed_items_sum,
                 )
             )
 
@@ -192,21 +264,23 @@ def verify_receipt(
             diff=diff,
             unclaimed_lines=unclaimed_tuple,
             diagnostics=tuple(diagnostics),
+            subtotal_match_kind=subtotal_match_kind,
         )
 
-    # Case 2: No printed total, only printed subtotal
-    if printed_subtotal is not None:
+    # Case 2: No printed total, only printed subtotal (or pre-discount subtotal)
+    effective_subtotal = printed_subtotal if printed_subtotal is not None else pre_discount_subtotal
+    if effective_subtotal is not None:
         if not subtotal_mismatch:
-            matched_actual = printed_subtotal
+            matched_actual = effective_subtotal
             diff = 0
         else:
             matched_actual = computed_subtotal
-            diff = computed_subtotal - printed_subtotal
+            diff = computed_subtotal - effective_subtotal
         diagnostics.append(
             VerificationDiagnostic(
                 code="missing_printed_total",
                 message="Printed grand total was not found; compared against printed subtotal only.",
-                expected=printed_subtotal,
+                expected=effective_subtotal,
                 actual=matched_actual,
             )
         )
@@ -222,6 +296,7 @@ def verify_receipt(
             diff=diff,
             unclaimed_lines=unclaimed_tuple,
             diagnostics=tuple(diagnostics),
+            subtotal_match_kind=subtotal_match_kind,
         )
 
     # Case 3: Neither printed total nor printed subtotal is present
@@ -242,4 +317,5 @@ def verify_receipt(
         diff=None,
         unclaimed_lines=unclaimed_tuple,
         diagnostics=tuple(diagnostics),
+        subtotal_match_kind=subtotal_match_kind,
     )

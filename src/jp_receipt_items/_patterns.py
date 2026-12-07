@@ -3,7 +3,8 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from .models import Discount, SourceSpan, TaxRate
+from .cleaner import strip_leading_management_code
+from .models import Discount, Edit, SourceSpan, TaxRate
 
 _FW_TRANS = str.maketrans(
     "０１２３４５６７８９，－−＋￥％＠×✕（）［］＊：",
@@ -113,7 +114,9 @@ def _extract_trailing_price(
 
     match = _TRAILING_PRICE_RE.search(normed)
     if match is not None:
-        sign = match.group("sign_pre") or match.group("sign_after") or match.group("sign_post") or ""
+        sign = (
+            match.group("sign_pre") or match.group("sign_after") or match.group("sign_post") or ""
+        )
         digits = match.group("digits")
         tax_str = (match.group("tax_pre") or "") + (match.group("tax") or "")
         val = _parse_int(digits)
@@ -134,9 +137,8 @@ def _extract_trailing_price(
             or ""
         )
         digits = match2.group("digits1") or match2.group("digits2")
-        tax_str = (
-            (match2.group("tax_pre1") or "")
-            + (match2.group("tax1") or match2.group("tax2") or "")
+        tax_str = (match2.group("tax_pre1") or "") + (
+            match2.group("tax1") or match2.group("tax2") or ""
         )
         val = _parse_int(digits)
         if sign in ("-", "▲", "△"):
@@ -182,12 +184,27 @@ def _extract_first_yen_amount(text: str) -> int | None:
     return val
 
 
+def _resolve_discount_prefix(
+    prefix: str,
+    amount: int,
+) -> tuple[bool, str, tuple[Edit, ...]]:
+    """Strip leading management codes from a price prefix and classify discount lines."""
+    clean_prefix, prefix_edits = strip_leading_management_code(prefix)
+    loose_prefix, loose_edits = strip_leading_management_code(prefix, allow_two_digit=True)
+    if loose_edits and _PURE_DISCOUNT_LABEL_RE.match(_norm(loose_prefix)) is not None:
+        clean_prefix = loose_prefix
+        prefix_edits = loose_edits
+    is_discount = amount < 0 or _PURE_DISCOUNT_LABEL_RE.match(_norm(clean_prefix)) is not None
+    return is_discount, clean_prefix, prefix_edits
+
+
 def _make_discount(
     label: str,
     amount: int,
     scope: str,
     raw_text: str,
     spans: Sequence[SourceSpan],
+    edits: Sequence[Edit] = (),
 ) -> Discount:
     normed = _norm(raw_text)
     pct_match = _PERCENT_RE.search(normed)
@@ -201,4 +218,5 @@ def _make_discount(
         raw_text=raw_text,
         source_spans=tuple(spans),
         percent=percent,
+        edits=tuple(edits),
     )

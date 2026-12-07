@@ -9,10 +9,7 @@ _CLEANER_FW_TRANS = str.maketrans(
     "ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺ"
     "ａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ"
     "％［］＊＋－−✕\u3000",
-    "0123456789"
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    "abcdefghijklmnopqrstuvwxyz"
-    "%[]*+--× ",
+    "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz%[]*+--× ",
 )
 
 # 13-digit or 8-digit JAN / EAN barcode (optionally prefixed with "JAN" label)
@@ -20,10 +17,22 @@ _JAN_CODE_RE = re.compile(
     r"(?:(?:JAN|ＪＡＮ)\s*[:：]?\s*)?(?<![0-9０-９])(?:[0-9０-９]{13}|[0-9０-９]{8})(?![0-9０-９])"
 )
 
-# Leading department / PLU code, e.g. "[012] ", "001 ", "0123: ", "部門01 "
+# Leading department / PLU / management code, e.g. "[012] ", "001 ", "0123: ", "部門01 ", "*12 ", "A01 "
 # Avoid stripping product-name numbers like "16 茶" (require 0-padded 2-digit or 3-5 digits for bare numeric prefix).
 _DEPT_CODE_RE = re.compile(
-    r"^(?:\s*(?:部門\s*[0-9０-９]{1,4}|[（(\[【][0-9０-９]{2,5}[）)\]】]|D[0-9０-９]{2,4}|0[0-9０-９]|[0-9０-９]{3,5})(?:[\s:：/\-]+))+"
+    r"^(?:\s*(?:"
+    r"部門\s*[0-9０-９]{1,4}"
+    r"|[（(\[【][0-9０-９]{1,5}[）)\]】]"
+    r"|[A-Za-zＡ-Ｚａ-ｚ](?:0[0-9０-９]|[0-9０-９]{3,5})"
+    r"|D[0-9０-９]{2,4}"
+    r"|[*＊][0-9０-９]{1,4}"
+    r"|0[0-9０-９]"
+    r"|[0-9０-９]{3,5}"
+    r")(?:[\s:：/\-]+))+"
+)
+# Extended management code prefix used only when validating discount lines (allows bare 2-digit / letter+2-digit codes).
+_LOOSE_MGMT_CODE_RE = re.compile(
+    r"^(?:\s*(?:[A-Za-zＡ-Ｚａ-ｚ]?[0-9０-９]{2,5}|[*＊][0-9０-９]{1,4})(?:[\s:：/\-]+))+"
 )
 
 _ALCOHOL_HINT_RE = re.compile(
@@ -95,7 +104,12 @@ def _apply_pattern_removal(
         original = match.group(0)
         # Keep a single space if removing a mid-string token between two non-space chars
         replacement = ""
-        if start > 0 and end < len(text) and not text[start - 1].isspace() and not text[end].isspace():
+        if (
+            start > 0
+            and end < len(text)
+            and not text[start - 1].isspace()
+            and not text[end].isspace()
+        ):
             replacement = " "
         edits.append(
             Edit(
@@ -121,6 +135,34 @@ def _has_unclosed_paren(text: str) -> bool:
                 return True
             stack.pop()
     return bool(stack)
+
+
+def strip_leading_management_code(
+    text: str,
+    *,
+    allow_two_digit: bool = False,
+) -> tuple[str, tuple[Edit, ...]]:
+    """Strip leading department/PLU/management codes and return (cleaned_text, edits)."""
+    edits: list[Edit] = []
+    current = text
+    while True:
+        current, matched_dept = _apply_pattern_removal(
+            current,
+            _DEPT_CODE_RE,
+            "remove_dept_code",
+            edits,
+        )
+        matched_loose = False
+        if allow_two_digit:
+            current, matched_loose = _apply_pattern_removal(
+                current,
+                _LOOSE_MGMT_CODE_RE,
+                "remove_dept_code",
+                edits,
+            )
+        if not matched_dept and not matched_loose:
+            break
+    return current, tuple(edits)
 
 
 def clean_item_name(raw_name: str) -> CleanNameResult:
@@ -154,7 +196,8 @@ def clean_item_name(raw_name: str) -> CleanNameResult:
     text, _ = _apply_pattern_removal(text, _JAN_CODE_RE, "remove_jan_code", edits)
 
     # 2. Remove leading department / PLU codes
-    text, _ = _apply_pattern_removal(text, _DEPT_CODE_RE, "remove_dept_code", edits)
+    text, dept_edits = strip_leading_management_code(text)
+    edits.extend(dept_edits)
 
     # 3. Detect & remove reduced tax markers (8%)
     for pattern in _REDUCED_TAX_PATTERNS:

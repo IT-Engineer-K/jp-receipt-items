@@ -19,7 +19,17 @@ TEXT_SUFFIXES = {
     ".ini",
     ".gitignore",
 }
-SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "dist", "build", ".mypy_cache", ".pytest_cache"}
+SKIP_DIRS = {
+    ".git",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+}
 
 
 def _iter_repo_text_files() -> list[pathlib.Path]:
@@ -35,7 +45,7 @@ def _iter_repo_text_files() -> list[pathlib.Path]:
 
 
 def _build_forbidden_patterns() -> dict[str, re.Pattern[str]]:
-    url_scheme = "".join(["ht", "tp", "s?://"])
+    url_scheme = "ht" + "tps?://"
     phone_pattern = r"(?<!\d)0\d{1,4}-\d{1,4}-\d{3,4}(?!\d)"
     invoice_id_pattern = r"\b" + "T" + r"\d{13}\b"
 

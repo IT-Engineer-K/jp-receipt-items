@@ -14,7 +14,8 @@ _SEPARATOR_RE = re.compile(r"^[\s\-=_~*＊ー－＝・\.─━―—–═┄┅
 
 _STRONG_FOOTER_START_RE = re.compile(
     r"^\s*(?:[\[【(]\s*)?(?:"
-    r"(?:お買上げ?)?小\s*計|"
+    r"(?:(?:値引|値引き|割引)[前後]\s*)?(?:お買上げ?)?小\s*計|"
+    r"(?:値引|値引き|割引)[前後]\s*合\s*計|"
     r"(?:ご|お買上げ?|税込|総)?合\s*計|"
     r"(?:値引|値引き|割引)(?:計|合計|小計|総額)|"
     r"請求額|お支払(?:額|金額)|お会計(?!値引|割引)|"
@@ -22,8 +23,10 @@ _STRONG_FOOTER_START_RE = re.compile(
     r"(?:8|10)%\s*対象|対象計|軽減(?:税率)?対象(?!商品|は|を|が))"
 )
 
+_TAX_TARGET_GENERIC_START_RE = re.compile(r"^\s*(?:外税|内税|非課税)対象(?:\s|$|[¥\\0-9(])")
+
 _TAX_FOOTER_START_RE = re.compile(
-    r"^\s*(?P<open>[\[(【])?\s*(?:外税|内税|うち消費税|消費税)(?P<rest>.*)$"
+    r"^\s*(?P<open>[\[(【])?\s*(?:(?:8|10)%\s*)?(?:外税|内税|うち消費税|消費税)(?P<rest>.*)$"
 )
 _TAX_FOOTER_REST_OK_RE = re.compile(
     r"^(?:等)?(?:\s*(?:8|10)%)?(?:\s*\((?:8|10)%\))?(?:\s*[:：])?"
@@ -58,15 +61,11 @@ _LINE_HAS_PRICE_RE = re.compile(
     r"(?:[※＊*]\s*)?"
     r"(?:[-▲△]\s*(?:[¥\\]\s*)?|[¥\\]\s*(?:[-▲△]\s*)?)?"
     r"(?:\d{1,3}(?:,\d{3})+|\d{1,7})"
-    r"-?(?:\s*円)?"
-    + _SEG_TAX_MARKER_SEQ
-    + r"\s*$"
+    r"-?(?:\s*円)?" + _SEG_TAX_MARKER_SEQ + r"\s*$"
     r"|(?:[-▲△]\s*)?[¥\\]\s*(?:[-▲△]\s*)?(?:\d{1,3}(?:,\d{3})+|\d{1,7})-?(?:\s*円)?"
     + _SEG_TAX_MARKER_SEQ
     + r"\s*$"
-    r"|(?:[-▲△]\s*)?(?:\d{1,3}(?:,\d{3})+|\d{1,7})\s*円"
-    + _SEG_TAX_MARKER_SEQ
-    + r"\s*$"
+    r"|(?:[-▲△]\s*)?(?:\d{1,3}(?:,\d{3})+|\d{1,7})\s*円" + _SEG_TAX_MARKER_SEQ + r"\s*$"
 )
 
 
@@ -82,6 +81,8 @@ def _is_footer_start(text: str, *, has_prior_price: bool) -> bool:
         return True
     if not has_prior_price:
         return False
+    if _TAX_TARGET_GENERIC_START_RE.search(normed):
+        return True
     m_tax = _TAX_FOOTER_START_RE.match(normed)
     if m_tax is None:
         return False
@@ -96,9 +97,10 @@ def _line_has_price(text: str) -> bool:
     # Exclude pure dates/times and header metadata (e.g. "レジ 001", "登録番号 ...")
     if _TIME_END_RE.search(normed):
         return False
-    if _HEADER_HINT_RE.search(normed):
-        if _STRICT_HEADER_META_RE.search(normed) or not _EXPLICIT_CURRENCY_PRICE_RE.search(normed):
-            return False
+    if _HEADER_HINT_RE.search(normed) and (
+        _STRICT_HEADER_META_RE.search(normed) or not _EXPLICIT_CURRENCY_PRICE_RE.search(normed)
+    ):
+        return False
     return _LINE_HAS_PRICE_RE.search(normed) is not None
 
 
@@ -209,7 +211,11 @@ def segment_regions(
             has_prior_price = True
 
     # Include an immediately preceding separator line in the footer
-    if footer_start > 0 and footer_start < len(lines) and is_separator_line(lines[footer_start - 1].text):
+    if (
+        footer_start > 0
+        and footer_start < len(lines)
+        and is_separator_line(lines[footer_start - 1].text)
+    ):
         footer_start -= 1
 
     # 2. Locate header end within lines[:footer_start]
