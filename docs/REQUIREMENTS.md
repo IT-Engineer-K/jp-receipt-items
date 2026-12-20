@@ -1,5 +1,7 @@
 # Requirements Specification — `jp-receipt-items`
 
+> **日本語概要**: `jp-receipt-items` は、任意の OCR 出力（`SourceSpan`）に対して領域分割（`segment.py`）、2行折り返し・単価×数量・割引・税率の明細構造化（`parser.py`）、編集履歴 `Edit` 付き商品名クレンジング（`cleaner.py`）、および辻褄合わせを行わない厳格な算術検算（`verify.py`）を外部依存ゼロ（Python 3.10+・`py.typed`）で実行するライブラリです。テスト・ドキュメント上のサンプルはすべて合成データのみを使用し、実在の店舗名・電話番号・登録番号・URL を含みません。詳細は以下の英語仕様（原文）および [日本語 README](../README.md) を参照してください。
+
 ## 1. Scope & Design Principles
 
 - **OCR-engine agnostic**: The library operates exclusively on `SourceSpan(text, bbox=(x0, y0, x1, y1), confidence=1.0, span_id="")` and does not depend on any specific OCR provider or vision framework.

@@ -1,19 +1,23 @@
 # jp-receipt-items
 
-OCR-engine-agnostic Japanese receipt line-item structuring, cleaning, and strict arithmetic verification library.
+OCR エンジン非依存で日本のレシート明細を構造化・クレンジングし、厳格な算術検算を行う Python ライブラリです。
 
-- **Zero runtime dependencies** (pure Python 3.10+ standard library, `py.typed`)
-- **OCR-engine agnostic**: accepts generic `SourceSpan(text, bbox=(x0, y0, x1, y1), confidence, span_id)`
-- **Transparent audit trail**: every item-name cleaning transformation is recorded as an `Edit(start, end, original, replacement, reason)`
-- **Strict verification**: checks `sum(items) + receipt_discounts + external_tax` against printed totals and never fudges or guesses mismatched numbers
+- [English README](./README.en.md)
+- [要件定義 (REQUIREMENTS)](./docs/REQUIREMENTS.md)
+- [ライセンス (LICENSE)](./LICENSE)
 
-## Installation
+- **実行時依存ゼロ**: Pure Python 3.10+ 標準ライブラリのみで動作（`py.typed` 同梱）
+- **OCR エンジン非依存**: 汎用的な `SourceSpan(text, bbox=(x0, y0, x1, y1), confidence, span_id)` を入力として受理
+- **透明な監査証跡**: 商品名クレンジングにおけるすべての変換を `Edit(start, end, original, replacement, reason)` として記録
+- **厳格な算術検算**: `sum(items) + receipt_discounts + external_tax` を印字合計と照合し、不一致数値を推測・改変して辻褄合わせすることは一切行いません
+
+## インストール
 
 ```bash
 pip install -e .
 ```
 
-## Quick Start
+## クイックスタート
 
 ```python
 from jp_receipt_items import SourceSpan, parse_receipt_items
@@ -37,22 +41,22 @@ for item in result.items:
     print(item.name, item.amount, item.tax_rate)
 ```
 
-## Features
+## 主な機能
 
-1. **Region Segmentation (`segment_regions`)**: groups same-row OCR spans by vertical overlap, sorts left-to-right, and splits lines into `header`, `items`, and `footer`.
-2. **Line Structuring (`parse_receipt_items`)**:
-   - Merges 2-line wrapped item names with their price lines.
-   - Binds unit-price × quantity lines (`@120 × 2`, `120円×2`, `2点`, `2個`) to their associated item.
-   - Detects item-level and receipt-level discounts/coupons (`-50`, `▲50`, `△50`, `値引`, `割引`, `%引`, `クーポン`).
-   - Extracts external tax (`外税`, `消費税`), internal tax (`内税`), and reduced tax rate markers (`※`, `*`, `軽`, `8%`, `10%`).
-3. **Item Name Cleaning (`clean_item_name`)**:
-   - Strips 8/13-digit JAN codes, leading department/PLU codes, tax markers, and trailing quantity suffixes.
-   - Records every edit in `edits: tuple[Edit, ...]`.
-   - Flags anomalies: `unclosed_paren`, `empty_after_clean`, `garbled_chars`.
-4. **Strict Arithmetic Verification (`verify_receipt`)**:
-   - Returns `status` in `("ok", "mismatch", "ambiguous")` with `diff`, `unclaimed_lines`, and structured `diagnostics`.
+1. **領域分割 (`segment_regions`)**: 垂直方向の重なりで同一行の OCR スパンをグループ化し、左から右へ整列したうえで `header`・`items`・`footer` に分割します。
+2. **明細行の構造化 (`parse_receipt_items`)**:
+   - 2 行に折り返された商品名と価格行を結合します。
+   - 単価 × 数量行（`@120 × 2`, `120円×2`, `2点`, `2個`）を対応する明細へ紐付けます。
+   - 明細単位・レシート単位の割引／クーポン（`-50`, `▲50`, `△50`, `値引`, `割引`, `%引`, `クーポン`）を検出します。
+   - 外税（`外税`, `消費税`）・内税（`内税`）・軽減税率マーク（`※`, `*`, `軽`, `8%`, `10%`）を抽出します。
+3. **商品名クレンジング (`clean_item_name`)**:
+   - 8桁 / 13桁 JAN コード、先頭の部門・PLU コード、税率マーク、末尾の数量表記を除去します。
+   - すべての編集履歴を `edits: tuple[Edit, ...]` に記録します。
+   - 異常フラグ（`unclosed_paren`, `empty_after_clean`, `garbled_chars`）を検出します。
+4. **厳格な算術検算 (`verify_receipt`)**:
+   - `status`（`"ok"`, `"mismatch"`, `"ambiguous"`）、`diff`、`unclaimed_lines`、構造化 `diagnostics` を返却します。
 
-## Running Tests
+## テストの実行
 
 ```bash
 PYTHONPATH=src python -m unittest discover -s tests -v
